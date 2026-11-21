@@ -395,7 +395,10 @@ def owner_keyboard():
 
 
 async def post_init(app):
-    await app.bot.set_my_commands([BotCommand("start", "ابدأ")])
+    await app.bot.set_my_commands([
+        BotCommand("start", "ابدأ"),
+        BotCommand("cancel", "إلغاء العملية"),
+    ])
 
 
 async def show_owner(q):
@@ -614,12 +617,43 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Cancel the user's active batch/account download or pending quality choice."""
+    uid = update.effective_user.id
+    message = update.effective_message
+    event = cancel_events.get(uid)
+
+    if event is not None:
+        event.set()
+        for pending in list(quality_prompts.values()):
+            if pending.get("uid") == uid:
+                future = pending.get("future")
+                if future and not future.done():
+                    future.set_result(False)
+        context.user_data.pop("mode", None)
+        context.user_data.pop("waiting", None)
+        await message.reply_text(
+            "⏹ تم استلام طلب الإلغاء. سأوقف التحميل أو جلب الحساب الحالي "
+            "وأُنظّف الملفات المؤقتة."
+        )
+        return
+
+    # Also allow cancelling a not-yet-started menu/input mode.
+    had_pending = bool(context.user_data.pop("mode", None) or
+                       context.user_data.pop("waiting", None))
+    if had_pending:
+        await message.reply_text("⏹ تم إلغاء الاختيار الحالي. أرسل /start للعودة للقائمة.")
+    else:
+        await message.reply_text("ℹ️ لا توجد عملية تحميل نشطة لإلغائها.")
+
+
 async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     uid, data = q.from_user.id, q.data or ""
     admin_prefixes = (
         "admin_", "platform_", "set_", "toggle_", "design_", "ads_", "mod_",
-        "tool_", "lab_", "content_", "sub_", "archive_", "users_", "user_"
+        "tool_", "lab_", "content_", "sub_", "archive_", "users_",
+        "user_view_", "user_block_"
     )
     if (data.startswith(admin_prefixes) or data in ("owner", "batch_info")) and not is_admin(uid):
         return await q.answer(tr(uid, "unauthorized"), show_alert=True)
@@ -822,7 +856,10 @@ def ydl_format(quality, youtube=True):
     if not youtube or quality == "best":
         return "bv*+ba/best"
     h = int(quality)
-    return f"bv*[height<={h}]+ba/b[height<={h}]/best[height<={h}]/best"
+    # Do not fall back to unrestricted /best: that could silently exceed the
+    # resolution selected by the user. If no matching format exists, yt-dlp
+    # reports a clear format-selection error instead.
+    return f"bv*[height<={h}]+ba/b[height<={h}]"
 
 
 def _format_size(fmt):
@@ -959,7 +996,7 @@ async def analyze_video(url, quality, cancel_event=None):
         lower_candidates = sorted((h for h, size in estimates.items() if h < selected_height and size <= limit), reverse=True)
         if lower_candidates:
             lower = lower_candidates[0]
-    return info or {}, selected_height, selected_size, lower, estimates.get(lower) if lower else None
+    return info or {}, selected_height, selected_size, lower, estimates.get(lower) if lower else None, estimates
 
 
 def download_video(url, folder, progress_queue=None, maximum_retries=3, quality=None, cancel_event=None):
@@ -1065,6 +1102,16 @@ async def archive_video(context, kind, video_path, title, owner_name, source_url
         logger.exception("Archive send failed for %s",kind)
 
 
+def _is_size_limit_error(error):
+    message = str(error).lower()
+    indicators = (
+        "max-filesize", "file is larger", "larger than", "exceeds",
+        "requested format is not available", "requested format not available",
+        "حجم الفيديو الفعلي", "يتجاوز حد", "maximum file size",
+    )
+    return any(item in message for item in indicators)
+
+
 async def send_download(context, chat_id, url, status, index=None, total=None, kind="download", cancel_event=None, control_markup=None):
     if not platform_allowed(url):
         raise RuntimeError("المنصة متوقفة من الإدارة")
@@ -1099,6 +1146,8 @@ async def send_download(context, chat_id, url, status, index=None, total=None, k
         chosen="best"  # Default for every non-YouTube platform.
         youtube=is_youtube_url(url)
         title="Video"
+        quality_estimates = {}
+        selected_height = None
 
         with tempfile.TemporaryDirectory(prefix="social_",dir=str(DATA)) as folder:
             if cancel_event and cancel_event.is_set():
@@ -1108,7 +1157,7 @@ async def send_download(context, chat_id, url, status, index=None, total=None, k
                 chosen=requested
                 await status.edit_text(label+"🔎 جاري تحليل فيديو YouTube وفحص الحجم...",reply_markup=control_markup)
                 try:
-                    info, selected_height, selected_size, lower_height, lower_size = await analyze_video(url,requested,cancel_event)
+                    info, selected_height, selected_size, lower_height, lower_size, quality_estimates = await analyze_video(url,requested,cancel_event)
                     title=info.get("title","Video")
                     max_bytes=int(settings.get("max_size_mb",49))*1024*1024
                     if selected_size and selected_size > max_bytes:
@@ -1118,6 +1167,7 @@ async def send_download(context, chat_id, url, status, index=None, total=None, k
                                 if cancel_event and cancel_event.is_set():
                                     raise asyncio.CancelledError()
                                 raise RuntimeError("تم إلغاء تحميل فيديو YouTube لأن الجودة الأقل لم تتم الموافقة عليها")
+                            selected_height = lower_height
                         else:
                             raise RuntimeError(
                                 f"الجودة المختارة يتوقع أن تتجاوز {settings.get('max_size_mb',49)} ميجا، "
@@ -1150,12 +1200,43 @@ async def send_download(context, chat_id, url, status, index=None, total=None, k
             else:
                 start_text=label+"⬇️ جاري التحميل بأفضل جودة متاحة: 1%"
             await status.edit_text(start_text,reply_markup=control_markup)
-            try:
-                path,title,download_info=await asyncio.to_thread(download_video,url,folder,progress_q,3,chosen,cancel_event)
-            except Exception as e:
-                if cancel_event and cancel_event.is_set():
-                    raise asyncio.CancelledError()
-                raise RuntimeError(f"فشل التحميل: {str(e)[:450]}") from e
+            while True:
+                try:
+                    path,title,download_info=await asyncio.to_thread(
+                        download_video,url,folder,progress_q,3,chosen,cancel_event
+                    )
+                    break
+                except Exception as e:
+                    if cancel_event and cancel_event.is_set():
+                        raise asyncio.CancelledError()
+                    # A size estimate can be imperfect. If the actual download
+                    # still exceeds the configured cap, ask before trying the
+                    # next lower YouTube resolution; never downgrade silently.
+                    if youtube and _is_size_limit_error(e) and selected_height:
+                        max_bytes = int(settings.get("max_size_mb",49)) * 1024 * 1024
+                        lower_candidates = sorted(
+                            (h for h, size in quality_estimates.items()
+                             if h < selected_height and size <= max_bytes),
+                            reverse=True
+                        )
+                        if lower_candidates:
+                            next_height = lower_candidates[0]
+                            next_size = quality_estimates[next_height]
+                            approved = await _ask_lower_quality(
+                                context, chat_id, str(chosen), next_height,
+                                quality_estimates.get(selected_height) or max_bytes + 1,
+                                next_size, cancel_event
+                            )
+                            if cancel_event and cancel_event.is_set():
+                                raise asyncio.CancelledError()
+                            if approved:
+                                chosen = str(next_height)
+                                selected_height = next_height
+                                continue
+                            raise RuntimeError(
+                                "تم إيقاف التحميل؛ لم توافق على تجربة جودة أقل بعد تجاوز حد الحجم."
+                            ) from e
+                    raise RuntimeError(f"فشل التحميل: {str(e)[:450]}") from e
 
             if cancel_event and cancel_event.is_set():
                 raise asyncio.CancelledError()
@@ -1510,6 +1591,7 @@ def main():
     if changed: write_json("account_sessions",sessions)
     app=(Application.builder().token(TOKEN).post_init(post_init).build())
     app.add_handler(CommandHandler("start",start))
+    app.add_handler(CommandHandler("cancel",cancel_command))
     app.add_handler(CallbackQueryHandler(callbacks))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND,handle_message))
     app.add_error_handler(error_handler)
