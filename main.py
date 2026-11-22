@@ -18,7 +18,7 @@ import yt_dlp
 from dotenv import load_dotenv
 from telegram import (
     Update, InlineKeyboardButton as TelegramInlineKeyboardButton, InlineKeyboardMarkup,
-    ReplyKeyboardMarkup, KeyboardButton, ReplyKeyboardRemove, BotCommand
+    ReplyKeyboardRemove, BotCommand
 )
 from telegram.error import TelegramError
 from telegram.ext import (
@@ -371,15 +371,6 @@ def main_keyboard(uid):
     return InlineKeyboardMarkup(rows)
 
 
-def bottom_keyboard():
-    return ReplyKeyboardMarkup(
-        [
-            [KeyboardButton("ابدا"), KeyboardButton("الغاء العمليه")]
-        ],
-        resize_keyboard=True
-    )
-
-
 def menu(rows, target="owner"):
     rows.append([InlineKeyboardButton("⬅️ رجوع", callback_data=target)])
     return InlineKeyboardMarkup(rows)
@@ -602,7 +593,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return await update.message.reply_text(tr(user.id, "maintenance"))
     if not settings.get("allow_users", True) and not is_admin(user.id):
         return await update.message.reply_text("استقبال المستخدمين مغلق حاليًا.")
-    await update.message.reply_text("\u2060", reply_markup=bottom_keyboard())
+    await update.message.reply_text("\u2060", reply_markup=ReplyKeyboardRemove())
 
     # If the owner customized the welcome, send that text alone. Do not append
     # the built-in greeting/instructions underneath it. This also supports
@@ -1088,4 +1079,10 @@ async def send_video_cancellable(context, cancel_event=None, **kwargs):
             if cancel_event.is_set():
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
-     
+                raise asyncio.CancelledError()
+            await asyncio.sleep(0.15)
+        return await task
+    except asyncio.CancelledError:
+        if not task.done():
+            task.cancel()
+            await asy
