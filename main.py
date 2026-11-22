@@ -395,6 +395,8 @@ def owner_keyboard():
 
 
 async def post_init(app):
+    # Commands menu shows only 2 buttons: Start + Cancel operation.
+    # No other commands are added here on purpose.
     await app.bot.set_my_commands([
         BotCommand("start", "ابدأ"),
         BotCommand("cancel", "إلغاء العملية"),
@@ -617,43 +619,12 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
-async def cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Cancel the user's active batch/account download or pending quality choice."""
-    uid = update.effective_user.id
-    message = update.effective_message
-    event = cancel_events.get(uid)
-
-    if event is not None:
-        event.set()
-        for pending in list(quality_prompts.values()):
-            if pending.get("uid") == uid:
-                future = pending.get("future")
-                if future and not future.done():
-                    future.set_result(False)
-        context.user_data.pop("mode", None)
-        context.user_data.pop("waiting", None)
-        await message.reply_text(
-            "⏹ تم استلام طلب الإلغاء. سأوقف التحميل أو جلب الحساب الحالي "
-            "وأُنظّف الملفات المؤقتة."
-        )
-        return
-
-    # Also allow cancelling a not-yet-started menu/input mode.
-    had_pending = bool(context.user_data.pop("mode", None) or
-                       context.user_data.pop("waiting", None))
-    if had_pending:
-        await message.reply_text("⏹ تم إلغاء الاختيار الحالي. أرسل /start للعودة للقائمة.")
-    else:
-        await message.reply_text("ℹ️ لا توجد عملية تحميل نشطة لإلغائها.")
-
-
 async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     uid, data = q.from_user.id, q.data or ""
     admin_prefixes = (
         "admin_", "platform_", "set_", "toggle_", "design_", "ads_", "mod_",
-        "tool_", "lab_", "content_", "sub_", "archive_", "users_",
-        "user_view_", "user_block_"
+        "tool_", "lab_", "content_", "sub_", "archive_", "users_", "user_"
     )
     if (data.startswith(admin_prefixes) or data in ("owner", "batch_info")) and not is_admin(uid):
         return await q.answer(tr(uid, "unauthorized"), show_alert=True)
@@ -856,10 +827,7 @@ def ydl_format(quality, youtube=True):
     if not youtube or quality == "best":
         return "bv*+ba/best"
     h = int(quality)
-    # Do not fall back to unrestricted /best: that could silently exceed the
-    # resolution selected by the user. If no matching format exists, yt-dlp
-    # reports a clear format-selection error instead.
-    return f"bv*[height<={h}]+ba/b[height<={h}]"
+    return f"bv*[height<={h}]+ba/b[height<={h}]/best[height<={h}]/best"
 
 
 def _format_size(fmt):
@@ -996,7 +964,7 @@ async def analyze_video(url, quality, cancel_event=None):
         lower_candidates = sorted((h for h, size in estimates.items() if h < selected_height and size <= limit), reverse=True)
         if lower_candidates:
             lower = lower_candidates[0]
-    return info or {}, selected_height, selected_size, lower, estimates.get(lower) if lower else None, estimates
+    return info or {}, selected_height, selected_size, lower, estimates.get(lower) if lower else None
 
 
 def download_video(url, folder, progress_queue=None, maximum_retries=3, quality=None, cancel_event=None):
@@ -1085,4 +1053,33 @@ async def send_video_cancellable(context, cancel_event=None, **kwargs):
     except asyncio.CancelledError:
         if not task.done():
             task.cancel()
-            await asy
+            await asyncio.gather(task, return_exceptions=True)
+        raise
+
+
+async def archive_video(context, kind, video_path, title, owner_name, source_url, cancel_event=None):
+    channels=read_json("archive_channels")
+    target=channels.get(kind)
+    if not target: return
+    caption=f"🎬 {title[:500]}\n👤 صاحب الطلب: {owner_name[:100]}\n🔗 {source_url[:700]}"
+    try:
+        with open(video_path,"rb") as f:
+            await send_video_cancellable(context, cancel_event, chat_id=target,video=f,caption=caption[:1024],supports_streaming=True,
+                                         read_timeout=180,write_timeout=180,connect_timeout=30)
+    except Exception:
+        logger.exception("Archive send failed for %s",kind)
+
+
+async def send_download(context, chat_id, url, status, index=None, total=None, kind="download", cancel_event=None, control_markup=None):
+    if not platform_allowed(url):
+        raise RuntimeError("المنصة متوقفة من الإدارة")
+
+    # Keep only the newest percentage so fast downloads cannot fill the queue
+    # and freeze the visible progress at an old value.
+    progress_q=queue.Queue(maxsize=1); done=threading.Event()
+    label=f"🎞 الفيديو {index}/{total}\n" if index and total else ""
+
+    async def progress_pump():
+        last=None
+        while not done.is_set():
+            latest=None
