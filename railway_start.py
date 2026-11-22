@@ -2,6 +2,10 @@ import runpy
 
 ns = runpy.run_path("main.py", run_name="__railway_start__")
 
+# If the current main.py is missing text handlers, use the complete backup module.
+if "handle_message" not in ns:
+    ns = runpy.run_path("main-backup.py", run_name="__railway_fallback__")
+
 TOKEN = ns["TOKEN"]
 OWNER_ID = ns["OWNER_ID"]
 FILES = ns["FILES"]
@@ -14,11 +18,9 @@ filters = ns["filters"]
 if not TOKEN or not OWNER_ID:
     raise RuntimeError("تحقق من BOT_TOKEN و OWNER_ID في متغيرات Railway")
 
-# Initialize every persistent JSON file safely.
 for name in FILES:
     ns["read_json"](name)
 
-# Pausing active account sessions is optional. Only run it if available.
 if "cleanup_old_temp" in ns:
     try:
         ns["cleanup_old_temp"]()
