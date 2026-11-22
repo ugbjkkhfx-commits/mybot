@@ -14,15 +14,22 @@ filters = ns["filters"]
 if not TOKEN or not OWNER_ID:
     raise RuntimeError("تحقق من BOT_TOKEN و OWNER_ID في متغيرات Railway")
 
-ns["cleanup_old_temp"]()
-
-try:
-    ns["backup_data"]()
-except Exception:
-    ns["logger"].exception("Automatic backup failed")
-
+# Initialize every persistent JSON file safely.
 for name in FILES:
     ns["read_json"](name)
+
+# Pausing active account sessions is optional. Only run it if available.
+if "cleanup_old_temp" in ns:
+    try:
+        ns["cleanup_old_temp"]()
+    except Exception:
+        ns["logger"].exception("Temporary cleanup failed")
+
+if "backup_data" in ns:
+    try:
+        ns["backup_data"]()
+    except Exception:
+        ns["logger"].exception("Automatic backup failed")
 
 sessions = ns["read_json"]("account_sessions")
 changed = False
