@@ -299,27 +299,13 @@ async def notify_new_user(context, user):
 def extract_urls(text):
     if not text:
         return []
-
-    # فصل الروابط حتى لو كانت ملتصقة ببعضها دون مسافات أو أسطر
-    matches = list(re.finditer(r'https?://', text, re.IGNORECASE))
+    found = re.findall(r'https?://[^\s<>]+', text)
     out = []
-
-    for i, match in enumerate(matches):
-        start = match.start()
-        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
-
-        url = text[start:end].strip().rstrip(".,،؛!؟)]}")
-        try:
-            parsed = urlparse(url)
-            if (
-                parsed.scheme.lower() in ("http", "https")
-                and parsed.netloc
-                and url not in out
-            ):
-                out.append(url)
-        except ValueError:
-            continue
-
+    for u in found:
+        u = u.rstrip(".,،؛!؟)]}")
+        parsed = urlparse(u)
+        if parsed.scheme in ("http", "https") and parsed.netloc and u not in out:
+            out.append(u)
     return out
 
 
@@ -1085,5 +1071,4 @@ async def archive_video(context, kind, video_path, title, owner_name, source_url
 
 
 async def send_download(context, chat_id, url, status, index=None, total=None, kind="download", cancel_event=None, control_markup=None):
-    if not platform_allowed(url):
-        raise RuntimeError("المنصة متوقفة م
+            latest=None
