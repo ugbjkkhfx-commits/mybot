@@ -299,13 +299,29 @@ async def notify_new_user(context, user):
 def extract_urls(text):
     if not text:
         return []
-    found = re.findall(r'https?://[^\s<>]+', text)
+
+    # اكتشاف بداية كل رابط حتى لو كان ملتصقًا بالرابط السابق
+    matches = list(re.finditer(r'https?://', text, re.IGNORECASE))
+    if not matches:
+        return []
+
     out = []
-    for u in found:
-        u = u.rstrip(".,،؛!؟)]}")
-        parsed = urlparse(u)
-        if parsed.scheme in ("http", "https") and parsed.netloc and u not in out:
-            out.append(u)
+    for i, match in enumerate(matches):
+        start = match.start()
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
+        # الروابط المفصولة بمسافات أو أسطر تظل منفصلة أيضًا
+        boundary = re.search(r'[\s<>]', text[start:end])
+        if boundary:
+            end = start + boundary.start()
+        url = text[start:end].strip().rstrip(".,،؛!؟)]}")
+
+        try:
+            parsed = urlparse(url)
+            if parsed.scheme.lower() in ("http", "https") and parsed.netloc and url not in out:
+                out.append(url)
+        except ValueError:
+            continue
+
     return out
 
 
@@ -1070,16 +1086,4 @@ async def archive_video(context, kind, video_path, title, owner_name, source_url
         logger.exception("Archive send failed for %s",kind)
 
 
-async def send_download(context, chat_id, url, status, index=None, total=None, kind="download", cancel_event=None, control_markup=None):
-    if not platform_allowed(url):
-        raise RuntimeError("المنصة متوقفة من الإدارة")
-
-    # Keep only the newest percentage so fast downloads cannot fill the queue
-    # and freeze the visible progress at an old value.
-    progress_q=queue.Queue(maxsize=1); done=threading.Event()
-    label=f"🎞 الفيديو {index}/{total}\n" if index and total else ""
-
-    async def progress_pump():
-        last=None
-        while not done.is_set():
-            latest=None
+async def send_download(context, chat_id, url, status, index=
