@@ -300,24 +300,22 @@ def extract_urls(text):
     if not text:
         return []
 
-    # اكتشاف بداية كل رابط حتى لو كان ملتصقًا بالرابط السابق
+    # فصل الروابط حتى لو كانت ملتصقة ببعضها دون مسافات أو أسطر
     matches = list(re.finditer(r'https?://', text, re.IGNORECASE))
-    if not matches:
-        return []
-
     out = []
+
     for i, match in enumerate(matches):
         start = match.start()
         end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
-        # الروابط المفصولة بمسافات أو أسطر تظل منفصلة أيضًا
-        boundary = re.search(r'[\s<>]', text[start:end])
-        if boundary:
-            end = start + boundary.start()
-        url = text[start:end].strip().rstrip(".,،؛!؟)]}")
 
+        url = text[start:end].strip().rstrip(".,،؛!؟)]}")
         try:
             parsed = urlparse(url)
-            if parsed.scheme.lower() in ("http", "https") and parsed.netloc and url not in out:
+            if (
+                parsed.scheme.lower() in ("http", "https")
+                and parsed.netloc
+                and url not in out
+            ):
                 out.append(url)
         except ValueError:
             continue
@@ -1086,4 +1084,6 @@ async def archive_video(context, kind, video_path, title, owner_name, source_url
         logger.exception("Archive send failed for %s",kind)
 
 
-async def send_download(context, chat_id, url, status, index=
+async def send_download(context, chat_id, url, status, index=None, total=None, kind="download", cancel_event=None, control_markup=None):
+    if not platform_allowed(url):
+        raise RuntimeError("المنصة متوقفة م
