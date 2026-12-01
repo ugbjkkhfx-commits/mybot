@@ -1,0 +1,42 @@
+--- a/main.py
++++ b/main.py
+@@
+ def extract_urls(text):
+     if not text:
+         return []
+     found = re.findall(r'https?://[^\s<>]+', text)
+     out = []
+     for u in found:
+         u = u.rstrip(".,،؛!؟)]}")
+         parsed = urlparse(u)
+         if parsed.scheme in ("http", "https") and parsed.netloc and u not in out:
+             out.append(u)
+     return out
++
++
++def extract_batch_urls(text):
++    """Split attached or whitespace-separated links only in batch mode."""
++    if not text:
++        return []
++
++    out = []
++    for part in re.split(r"(?=https?://)", text):
++        match = re.match(r"https?://[^\s<>]+", part)
++        if not match:
++            continue
++
++        url = match.group(0).rstrip(".,،؛!؟)]}")
++        parsed = urlparse(url)
++        if parsed.scheme in ("http", "https") and parsed.netloc and url not in out:
++            out.append(url)
++
++    return out
+@@
+-    urls=extract_urls(text)
++    mode=context.user_data.pop("mode", None)
++    urls=extract_batch_urls(text) if mode == "batch" else extract_urls(text)
+     if not urls: return await msg.reply_text(tr(uid,"no_link"))
+     if uid in active_downloads: return await msg.reply_text(tr(uid,"busy"))
+-    mode=context.user_data.pop("mode",None)
+     if mode=="account":
+*** End Patch
