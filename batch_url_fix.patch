@@ -1,21 +1,12 @@
+diff --git a/main.py b/main.py
 --- a/main.py
 +++ b/main.py
-@@
- def extract_urls(text):
-     if not text:
-         return []
-     found = re.findall(r'https?://[^\s<>]+', text)
-     out = []
-     for u in found:
-         u = u.rstrip(".,،؛!؟)]}")
-         parsed = urlparse(u)
-         if parsed.scheme in ("http", "https") and parsed.netloc and u not in out:
-             out.append(u)
+@@ -299,6 +309,23 @@ def extract_urls(text):
      return out
-+
-+
+ 
+ 
 +def extract_batch_urls(text):
-+    """Split attached or whitespace-separated links only in batch mode."""
++    """فصل الروابط المتلاصقة فقط عند استخدام وضع الدفعة."""
 +    if not text:
 +        return []
 +
@@ -31,12 +22,19 @@
 +            out.append(url)
 +
 +    return out
-@@
++
++
+ def platform_allowed(url):
+     host = urlparse(url).netloc.lower().split(":")[0]
+@@ -1376,12 +1403,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
+     text=(msg.text or "").strip()
+     if context.user_data.get("waiting"):
+         if not is_admin(uid): context.user_data.pop("waiting",None)
+         elif await handle_waiting(update,context,text): return
 -    urls=extract_urls(text)
-+    mode=context.user_data.pop("mode", None)
-+    urls=extract_batch_urls(text) if mode == "batch" else extract_urls(text)
++    mode=context.user_data.get("mode")
++    urls=extract_batch_urls(text) if mode=="batch" else extract_urls(text)
      if not urls: return await msg.reply_text(tr(uid,"no_link"))
      if uid in active_downloads: return await msg.reply_text(tr(uid,"busy"))
 -    mode=context.user_data.pop("mode",None)
-     if mode=="account":
-*** End Patch
++    mode=context.user_data.pop("mode",None)
