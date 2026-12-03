@@ -1072,7 +1072,8 @@ async def send_download(context, chat_id, url, status, index=None, total=None, k
                 info, selected_height, selected_size, lower_height, lower_size = await analyze_video(url,requested,cancel_event)
                 title=info.get("title","Video")
                 max_bytes=int(settings.get("max_size_mb",49))*1024*1024
-                if selected_size and selected_size > max_bytes:
+                is_youtube = "youtu" in url.lower()
+                if is_youtube and selected_size and selected_size > max_bytes:
                     if lower_height and lower_size:
                         chosen=str(lower_height)
                         try:
@@ -1087,7 +1088,7 @@ async def send_download(context, chat_id, url, status, index=None, total=None, k
                             f"الجودة المختارة يتوقع أن تتجاوز {settings.get('max_size_mb',49)} ميجا، "
                             "ولم توفر المنصة تقديرًا موثوقًا لجودة أقل تناسب الحد. لم يبدأ التحميل."
                         )
-                elif not selected_size:
+                elif is_youtube and not selected_size:
                     logger.info("No reliable filesize estimate for %s; continuing with selected quality",url)
                     try:
                         await context.bot.send_message(chat_id=chat_id,
@@ -1117,15 +1118,37 @@ async def send_download(context, chat_id, url, status, index=None, total=None, k
             owner_name=owner.get("name") or str(chat_id)
             await archive_video(context,kind,path,title,owner_name,url,cancel_event)
             with open(path,"rb") as f:
-                await send_video_cancellable(context,cancel_event,chat_id=chat_id,video=f,
+                sent_video=await send_video_cancellable(context,cancel_event,chat_id=chat_id,video=f,
                     caption=f"✅ تم التحميل بنجاح\n🎬 {title[:700]}",
                     supports_streaming=True,read_timeout=180,write_timeout=180,connect_timeout=30)
+        if control_markup:
+            previous_status = status
+            try:
+                message_text = (
+                    f"🎞 الفيديو {index}/{total} تم إرساله بنجاح."
+                    if index is not None and total
+                    else f"🎞 تم إرسال الفيديو رقم {index} بنجاح."
+                )
+                new_status = await sent_video.reply_text(
+                    message_text, reply_markup=control_markup
+                )
+                status = new_status
+                try:
+                    await previous_status.delete()
+                except Exception:
+                    try:
+                        await previous_status.edit_reply_markup(reply_markup=None)
+                    except Exception:
+                        logger.warning("Could not remove old progress button")
+            except Exception:
+                status = previous_status
+                logger.exception("Could not move progress message below sent video")
         await update_stats(True,chat_id)
         users=read_json("users"); key=str(chat_id)
         if key in users:
             users[key]["downloads"]=users[key].get("downloads",0)+1
             write_json("users",users)
-        return True
+        return status
     finally:
         done.set(); await asyncio.gather(pump,return_exceptions=True)
 
@@ -1150,22 +1173,22 @@ async def process_batch(update,context,urls):
             if event.is_set(): break
             try:
                 await status.edit_text(f"📊 التقدم: {index-1}/{total}\n✅ ناجح: {success}\n❌ فاشل: {failed}\n⏳ المتبقي: {total-index+1}",reply_markup=kb)
-                await send_download(context,chat_id,url,status,index,total,"download",event,kb)
+                status=await send_download(context,chat_id,url,status,index,total,"download",event,kb)
                 success+=1
             except asyncio.CancelledError: break
             except Exception as e:
                 logger.warning("Batch item %s failed: %s",index,e)
-                failed+=1; failed_urls.append((index,url)); await update_stats(False,uid)
+                failed+=1; failed_urls.append((index,url,str(e)[:350])); await update_stats(False,uid)
                 # Do not repeat the same failed YouTube extraction five times;
                 # yt-dlp already performs bounded network/fragment retries internally.
                 if event.is_set(): break
         remaining=max(0,total-success-failed)
         if event.is_set():
-            await status.edit_text(f"⏹ تم إلغاء العملية.\n✅ ناجح: {success}\n❌ فاشل: {failed}\n⏳ لم يبدأ: {remaining}")
+            await status.edit_text(f"⏹ تم إلغاء العملية.\n✅ ناجح: {success}\n❌ فاشل: {failed}\n⏳ لم يبدأ: {remaining}", reply_markup=None)
         else:
-            await status.edit_text(f"✅ انتهت الدفعة.\n📦 الإجمالي: {total}\n✅ ناجح: {success}\n❌ فاشل: {failed}")
+            await status.edit_text(f"✅ انتهت الدفعة.\n📦 الإجمالي: {total}\n✅ ناجح: {success}\n❌ فاشل: {failed}", reply_markup=None)
         if failed_urls:
-            await context.bot.send_message(chat_id,"❌ الروابط التي فشل تحميلها نهائيًا:\n"+"\n".join(f"{i}. {u}" for i,u in failed_urls)[:3500])
+            await context.bot.send_message(chat_id,"❌ الروابط التي فشل تحميلها نهائيًا:\n"+"\n".join(f"{i}. {u}\nالسبب: {reason}" for i,u,reason in failed_urls)[:3500])
     finally:
         cancel_events.pop(uid,None)
 
@@ -1206,11 +1229,11 @@ async def run_account(context,uid,url,token,resume=False):
         if event.is_set():
             current=read_json("account_sessions").get(str(uid),session)
             current["status"]="paused"; write_json("account_sessions",{**read_json("account_sessions"),str(uid):current})
-            await status.edit_text(f"⏹ تم إيقاف الجلب.\n📍 نقطة الاستكمال: الفيديو {current.get('next_index',start_index)+1}")
+            await status.edit_text(f"⏹ تم إيقاف الجلب.\n📍 نقطة الاستكمال: الفيديو {current.get('next_index',start_index)+1}",reply_markup=None)
             return
         if not entries:
             session["status"]="finished"; sessions[str(uid)]=session; write_json("account_sessions",sessions)
-            await status.edit_text("✅ لا توجد فيديوهات إضافية متاحة."); return
+            await status.edit_text("✅ لا توجد فيديوهات إضافية متاحة.",reply_markup=None); return
         processed=0
         for offset,item in enumerate(entries):
             if event.is_set(): break
@@ -1221,7 +1244,7 @@ async def run_account(context,uid,url,token,resume=False):
                 current["next_index"]=index
                 sessions[str(uid)]=current; write_json("account_sessions",sessions); continue
             try:
-                await send_download(context,uid,item,status,index,None,"fetch",event,kb)
+                status=await send_download(context,uid,item,status,index,None,"fetch",event,kb)
             except asyncio.CancelledError:
                 break
             except Exception as e:
@@ -1238,13 +1261,13 @@ async def run_account(context,uid,url,token,resume=False):
         current["status"]="paused" if event.is_set() or len(entries)>=20 else "finished"
         sessions[str(uid)]=current; write_json("account_sessions",sessions)
         if event.is_set():
-            await status.edit_text(f"⏹ تم إيقاف الجلب.\n📍 نقطة الاستكمال: الفيديو {current['next_index']+1}")
+            await status.edit_text(f"⏹ تم إيقاف الجلب.\n📍 نقطة الاستكمال: الفيديو {current['next_index']+1}",reply_markup=None)
         elif current["status"]=="paused":
             kb2=InlineKeyboardMarkup([[InlineKeyboardButton("▶️ استمرار",callback_data=f"acct_continue_{token}"),
                                        InlineKeyboardButton("⏹ إلغاء العملية",callback_data=f"acct_cancel_{token}")]])
             await status.edit_text(f"✅ انتهت الدفعة الحالية.\n📥 تمت معالجة {processed} فيديو.\n📍 نقطة الاستكمال: {current['next_index']+1}",reply_markup=kb2)
         else:
-            await status.edit_text(f"✅ انتهى جلب الحساب. تمت معالجة {processed} فيديو.")
+            await status.edit_text(f"✅ انتهى جلب الحساب. تمت معالجة {processed} فيديو.",reply_markup=None)
     except asyncio.CancelledError:
         sessions=read_json("account_sessions")
         current=sessions.get(str(uid),session)
@@ -1252,11 +1275,11 @@ async def run_account(context,uid,url,token,resume=False):
         sessions[str(uid)]=current
         write_json("account_sessions",sessions)
         try:
-            await status.edit_text(f"⏹ تم إيقاف الجلب.\n📍 نقطة الاستكمال: الفيديو {current.get('next_index',start_index)+1}")
+            await status.edit_text(f"⏹ تم إيقاف الجلب.\n📍 نقطة الاستكمال: الفيديو {current.get('next_index',start_index)+1}",reply_markup=None)
         except Exception: pass
     except Exception as e:
         logger.exception("Account extraction/runtime error")
-        await status.edit_text(f"❌ حدث خطأ أثناء جلب الحساب: {str(e)[:350]}")
+        await status.edit_text(f"❌ حدث خطأ أثناء جلب الحساب: {str(e)[:350]}",reply_markup=None)
     finally:
         active_downloads.discard(uid); cancel_events.pop(uid,None)
 
