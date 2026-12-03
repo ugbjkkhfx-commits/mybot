@@ -309,6 +309,19 @@ def extract_urls(text):
     return out
 
 
+def extract_batch_urls(text):
+    if not text:
+        return []
+    found = re.findall(r'https?://[^\s<>]*?(?=https?://|[\s<>]|$)', text, flags=re.IGNORECASE)
+    out = []
+    for url in found:
+        url = url.strip().rstrip(".,،؛!؟)]}")
+        parsed = urlparse(url)
+        if parsed.scheme.lower() in ("http", "https") and parsed.netloc and url not in out:
+            out.append(url)
+    return out
+
+
 def platform_allowed(url):
     host = urlparse(url).netloc.lower().split(":")[0]
     p = read_json("platforms")
@@ -1376,7 +1389,7 @@ async def handle_message(update: Update,context: ContextTypes.DEFAULT_TYPE):
     if context.user_data.get("waiting"):
         if not is_admin(uid): context.user_data.pop("waiting",None)
         elif await handle_waiting(update,context,text): return
-    urls=extract_urls(text)
+    urls=extract_batch_urls(text) if context.user_data.get("mode") == "batch" else extract_urls(text)
     if not urls: return await msg.reply_text(tr(uid,"no_link"))
     if uid in active_downloads: return await msg.reply_text(tr(uid,"busy"))
     mode=context.user_data.pop("mode",None)
