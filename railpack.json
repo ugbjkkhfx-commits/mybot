@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.railpack.com",
+  "packages": {
+    "deno": "2.9.8"
+  },
+  "deploy": {
+    "startCommand": "python railway_start.py"
+  }
+}
