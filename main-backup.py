@@ -1074,10 +1074,14 @@ async def send_download(context, chat_id, url, status, index=None, total=None, k
                 max_bytes=int(settings.get("max_size_mb",49))*1024*1024
                 if selected_size and selected_size > max_bytes:
                     if lower_height and lower_size:
-                        chosen=await _ask_lower_quality(context,chat_id,requested,lower_height,selected_size,lower_size,cancel_event)
-                        if not chosen:
-                            if cancel_event and cancel_event.is_set(): raise asyncio.CancelledError()
-                            raise RuntimeError("تم إلغاء تحميل الفيديو لأن الجودة الأقل لم تتم الموافقة عليها")
+                        chosen=str(lower_height)
+                        try:
+                            await context.bot.send_message(
+                                chat_id=chat_id,
+                                text=f"⚠️ الجودة المطلوبة تتجاوز حد {settings.get('max_size_mb',49)} ميجا. تم اختيار أعلى جودة مناسبة تلقائيًا: {chosen}p."
+                            )
+                        except Exception:
+                            pass
                     else:
                         raise RuntimeError(
                             f"الجودة المختارة يتوقع أن تتجاوز {settings.get('max_size_mb',49)} ميجا، "
